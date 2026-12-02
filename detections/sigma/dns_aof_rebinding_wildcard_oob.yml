@@ -1,0 +1,42 @@
+title: AOF - DNS Query for Rebinding, Wildcard-IP or OOB Callback Service
+id: 0abb4028-bafd-476b-96d3-867e8affcf3c
+status: experimental
+description: |
+  AOF-002b. A server resolving a DNS-rebinding name (rbndr.us style), a
+  wildcard-IP name (nip.io/sslip.io) or an out-of-band interaction catcher
+  is usually the server-side half of an SSRF attempt or a blind callback.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.command-and-control
+  - attack.t1071.004
+  - attack.t1568
+logsource:
+  category: dns
+detection:
+  selection:
+    query|endswith:
+      - '.rbndr.us'
+      - '.rebind.it'
+      - '.rebind.network'
+      - '.1u.ms'
+      - '.nip.io'
+      - '.sslip.io'
+      - '.xip.io'
+      - '.oast.fun'
+      - '.oast.me'
+      - '.oast.live'
+      - '.oast.site'
+      - '.oast.online'
+      - '.oast.pro'
+      - '.interact.sh'
+      - '.oastify.com'
+      - '.burpcollaborator.net'
+      - '.dnslog.cn'
+  condition: selection
+falsepositives:
+  - Developers using nip.io/sslip.io for local TLS testing (scope to servers)
+  - Your own pentest / DAST tooling
+level: medium

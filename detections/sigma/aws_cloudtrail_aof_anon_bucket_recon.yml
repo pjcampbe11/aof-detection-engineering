@@ -1,0 +1,31 @@
+title: AOF - Anonymous S3 Bucket Policy or ACL Read
+id: af62e81c-6b07-49d7-bc2d-2ae444e790c7
+status: experimental
+description: AOF-006. Anonymous callers reading bucket policy / ACL while hunting for misconfigured storage.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.discovery
+  - attack.t1619
+  - attack.t1580
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource: 's3.amazonaws.com'
+    eventName:
+      - 'GetBucketPolicy'
+      - 'GetBucketAcl'
+      - 'GetBucketPolicyStatus'
+    userIdentity.type:
+      - 'AWSAccount'
+      - 'Anonymous'
+  filter_known:
+    userIdentity.arn|contains: 'arn:'
+  condition: selection and not filter_known
+falsepositives:
+  - Public bucket scanners (still worth knowing about)
+level: medium

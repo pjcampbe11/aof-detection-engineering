@@ -1,0 +1,15 @@
+type,indicator,context,source,first_reported
+ipv4,185.87.121[.]140,Staging host: campaign workspaces / command receivers / SSRF redirectors,Public incident report,2026-12-02
+ipv6,2a11:3b80::3eec:efff:fe1e:5738,Primary source of application probing traffic,Public incident report,2026-12-02
+ipv4,147.124.211[.]248,Early probing source,Public incident report,2026-12-02
+ipv4,35.73.178[.]124,Probing after initial blocks (possibly shared cloud egress - low confidence),Public incident report,2026-12-02
+ipv4,14.99.110[.]22,Accounts registered with actor-associated email domains,Public incident report,2026-12-02
+ipv4,159.86.136[.]5,Accounts registered with actor-associated email domains,Public incident report,2026-12-02
+domain,arcadehearth[.]com,Disposable signup email domain (and subdomains),Public incident report,2026-12-02
+domain,roomsranked[.]com,Disposable signup email domain (and subdomains),Public incident report,2026-12-02
+domain,marchslurp[.]com,Disposable signup email domain (and subdomains),Public incident report,2026-12-02
+dns_pattern,*.a9fea9fe.rbndr[.]us,DNS rebinding name encoding 169.254.169.254,Public incident report,2026-12-02
+dns_pattern,*.a9feaa02.rbndr[.]us,DNS rebinding name encoding 169.254.170.2,Public incident report,2026-12-02
+dns_service,nip[.]io,Shared wildcard DNS used in SSRF payloads (not malicious by itself),Public incident report,2026-12-02
+dns_service,sslip[.]io,Shared wildcard DNS used in SSRF payloads (not malicious by itself),Public incident report,2026-12-02
+tls_profile,"CN=oob; self-signed; no SAN; 2-5 day validity",Attacker HTTPS callback listeners,Public incident report,2026-12-02

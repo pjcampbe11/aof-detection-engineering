@@ -1,0 +1,230 @@
+{
+  "name": "AOF Detection Engineering coverage",
+  "versions": {
+    "attack": "17",
+    "navigator": "5.1.0",
+    "layer": "4.5"
+  },
+  "domain": "enterprise-attack",
+  "description": "Techniques covered by analytics in aof-detection-engineering. Score = analytic count.",
+  "gradient": {
+    "colors": [
+      "#ffe766",
+      "#8ec843"
+    ],
+    "minValue": 0,
+    "maxValue": 3
+  },
+  "techniques": [
+    {
+      "techniqueID": "T1059.004",
+      "score": 1,
+      "comment": "AOF-016",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1069.003",
+      "score": 2,
+      "comment": "AOF-007, AOF-010",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1071.001",
+      "score": 3,
+      "comment": "AOF-014, AOF-016, AOF-017",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1071.004",
+      "score": 1,
+      "comment": "AOF-002b",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1078.004",
+      "score": 3,
+      "comment": "AOF-007, AOF-008, AOF-009",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1087.004",
+      "score": 2,
+      "comment": "AOF-007, AOF-010",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1090.002",
+      "score": 1,
+      "comment": "AOF-004",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1098.003",
+      "score": 1,
+      "comment": "AOF-010",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1105",
+      "score": 2,
+      "comment": "AOF-014, AOF-016",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1190",
+      "score": 4,
+      "comment": "AOF-001, AOF-001b, AOF-002, AOF-011",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1213.003",
+      "score": 1,
+      "comment": "AOF-013",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1496.004",
+      "score": 1,
+      "comment": "AOF-008",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1526",
+      "score": 1,
+      "comment": "AOF-008",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1528",
+      "score": 1,
+      "comment": "AOF-018",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1530",
+      "score": 1,
+      "comment": "AOF-005",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1552.001",
+      "score": 3,
+      "comment": "AOF-005, AOF-013, AOF-018",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1552.005",
+      "score": 3,
+      "comment": "AOF-001, AOF-009, AOF-012",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1552.007",
+      "score": 1,
+      "comment": "AOF-015",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1555",
+      "score": 1,
+      "comment": "AOF-015",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1568",
+      "score": 1,
+      "comment": "AOF-002b",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1580",
+      "score": 1,
+      "comment": "AOF-006",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1583.001",
+      "score": 1,
+      "comment": "AOF-004",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1583.003",
+      "score": 2,
+      "comment": "AOF-014, AOF-017",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1585.002",
+      "score": 1,
+      "comment": "AOF-004",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1588.007",
+      "score": 1,
+      "comment": "AOF-018",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1593.003",
+      "score": 1,
+      "comment": "AOF-013",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1595.002",
+      "score": 2,
+      "comment": "AOF-003, AOF-013",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1595.003",
+      "score": 2,
+      "comment": "AOF-003, AOF-005",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1596.003",
+      "score": 0,
+      "comment": "(recon - no telemetry)",
+      "enabled": true,
+      "showSubtechniques": true
+    },
+    {
+      "techniqueID": "T1619",
+      "score": 2,
+      "comment": "AOF-005, AOF-006",
+      "enabled": true,
+      "showSubtechniques": true
+    }
+  ]
+}

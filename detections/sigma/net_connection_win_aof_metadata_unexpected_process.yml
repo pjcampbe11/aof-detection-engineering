@@ -1,0 +1,36 @@
+title: AOF - Unexpected Process Connecting to Cloud Metadata Service
+id: 9c5a8cfc-fd29-49f7-a446-86604489ab6b
+status: experimental
+description: |
+  AOF-012. A web worker or scripting runtime reaching the instance metadata
+  service is what a successful SSRF looks like from the host. Cloud agents
+  that legitimately poll metadata are filtered out.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.credential-access
+  - attack.t1552.005
+logsource:
+  category: network_connection
+  product: windows
+detection:
+  selection:
+    DestinationIp:
+      - '169.254.169.254'
+      - '169.254.170.2'
+      - '100.100.100.200'
+  filter_agents:
+    Image|endswith:
+      - '\amazon-ssm-agent.exe'
+      - '\ssm-agent-worker.exe'
+      - '\amazon-cloudwatch-agent.exe'
+      - '\EC2Launch.exe'
+      - '\WindowsAzureGuestAgent.exe'
+      - '\WaAppAgent.exe'
+      - '\GCEWindowsAgent.exe'
+  condition: selection and not filter_agents
+falsepositives:
+  - Application code that reads its own instance metadata by design (allowlist it)
+level: high

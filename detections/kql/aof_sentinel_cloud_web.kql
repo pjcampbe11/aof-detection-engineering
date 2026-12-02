@@ -1,0 +1,215 @@
+// ============================================================================
+// aof_sentinel_cloud_web.kql - Microsoft Sentinel analytics for AOF campaigns
+// Tables: AWSCloudTrail (AWS S3 connector), W3CIISLog / AzureDiagnostics
+// (App Gateway WAF), plus an optional custom AppEvents_CL for signups.
+// Each block between ===== banners is one analytic rule. Paste the shared
+// `let` helpers at the top of each rule (Sentinel rules don't share scope),
+// or save them as workspace functions.
+// ============================================================================
+
+// ---------- shared helpers (save as functions or paste per rule) -----------
+let AOF_MetadataRx = @"(?i)(169\.254\.169\.254|169\.254\.170\.(2|23)|2852039166|0x0*a9fea9fe|0251\.0376\.0251\.0376|169\.254\.43518|169\.16689662|::ffff:(a9fe:a9fe|169\.254\.169\.254)|fd00:ec2::(254|23)|100\.100\.100\.200|168\.63\.129\.16|metadata\.google\.internal|instance-data|/latest/meta-data|/latest/api/token|/computeMetadata/v1|/metadata/instance\?api-version|/v2/credentials)";
+let AOF_RebindRx = @"(?i)\.(rbndr\.us|rebind\.it|rebind\.network|1u\.ms|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|traefik\.me)\b";
+let AOF_OobRx = @"(?i)\.(ngrok(-free)?\.(io|app)|trycloudflare\.com|loca\.lt|serveo\.net|pinggy\.link|bore\.pub|oast\.(fun|me|live|site|online|pro)|interact\.sh|oastify\.com|burpcollaborator\.net|webhook\.site|pipedream\.net|dnslog\.cn)\b";
+let AOF_SecretKeyRx = @"(?i)(^|/)(\.env(\.[\w-]+)?|\.aws/(credentials|config)|credentials(\.json)?|[\w.-]*\.tfstate(\.backup)?|terraform\.tfvars|\.git/config|id_rsa|\.npmrc|\.pypirc|\.docker/config\.json|kubeconfig|\.kube/config|secrets?\.(ya?ml|json)|service[-_]?account[\w-]*\.json|wp-config\.php|\.netrc)$";
+// Normalize whatever web logs you have into one shape. Add your own sources.
+let AOF_Web = () {
+    union isfuzzy=true
+    (W3CIISLog
+        | project TimeGenerated, SrcIp=cIP, Path=csUriStem, Query=csUriQuery, Status=toint(scStatus), User=csUserName, UA=csUserAgent),
+    (AzureDiagnostics
+        | where Category == "ApplicationGatewayAccessLog"
+        | extend u = parse_url(strcat("https://x", requestUri_s))
+        | project TimeGenerated, SrcIp=clientIP_s, Path=tostring(u.Path), Query=tostring(split(requestUri_s, "?", 1)[0]), Status=toint(httpStatus_d), User="", UA=userAgent_s)
+};
+
+
+// =====================================================================
+// AOF-001  SSRF payloads aimed at cloud metadata
+// ATT&CK   T1190, T1552.005   |  Frequency 15m, lookback 20m
+// =====================================================================
+AOF_Web()
+| where TimeGenerated > ago(20m)
+| extend Decoded = url_decode(url_decode(url_decode(Query)))
+| extend Decoded = replace_string(Decoded, @"\", "/")
+| where Decoded matches regex AOF_MetadataRx
+| extend Technique = case(
+        Decoded matches regex @"(?i)rbndr|rebind|1u\.ms", "dns_rebinding",
+        Decoded matches regex @"(?i)nip\.io|sslip\.io|xip\.io", "wildcard_dns",
+        Decoded matches regex @"(?i)2852039166|0x0*a9fea9fe|0251\.|43518|16689662|::ffff", "encoded_ip",
+        Decoded matches regex @"(?i)@169\.254|@\[?::", "userinfo_trick",
+        "plain_metadata")
+| summarize Count=count(), First=min(TimeGenerated), Last=max(TimeGenerated),
+            Techniques=make_set(Technique), Endpoints=make_set(Path, 20),
+            Accounts=make_set(User, 50), Statuses=make_set(Status) by SrcIp
+| order by Count desc
+
+
+// =====================================================================
+// AOF-002  Rebinding / wildcard DNS / tunnel / OOB hosts in user input
+// ATT&CK   T1190, T1071.001, T1102
+// =====================================================================
+AOF_Web()
+| where TimeGenerated > ago(1h)
+| extend Decoded = url_decode(url_decode(Query))
+| extend Rebind = Decoded matches regex AOF_RebindRx, Oob = Decoded matches regex AOF_OobRx
+| where Rebind or Oob
+| extend TargetHosts = extract_all(@"(?i)://([^/:?#&\s]+)", Decoded)
+| summarize Count=count(), Hosts=make_set(TargetHosts, 50), RebindHits=countif(Rebind), OobHits=countif(Oob),
+            Endpoints=make_set(Path, 20), Accounts=dcount(User) by SrcIp
+
+
+// =====================================================================
+// AOF-003  Machine-speed API route discovery
+// ATT&CK   T1595.003, T1595.002
+// =====================================================================
+AOF_Web()
+| where TimeGenerated > ago(1h)
+| summarize Requests=count(), UniqPaths=dcount(Path), NotFound=countif(Status == 404),
+            RateLimited=countif(Status == 429), First=min(TimeGenerated), Last=max(TimeGenerated),
+            UAs=make_set(UA, 5) by SrcIp, bin(TimeGenerated, 5m)
+| extend Ratio404 = round(todouble(NotFound) / Requests, 3),
+         Rps = round(Requests / max_of(datetime_diff('second', Last, First), 1) * 1.0, 1)
+| where Requests >= 300 and UniqPaths >= 150 and Ratio404 >= 0.8
+| order by Requests desc
+
+
+// =====================================================================
+// AOF-004  Disposable account rotation (needs app signup events)
+// ATT&CK   T1585.002, T1583.001, T1090.002
+// Expected custom table: AppEvents_CL with Action_s, User_s, Email_s, SrcIp_s
+// =====================================================================
+let Disposable = dynamic(["guerrillamail.com","sharklasers.com","grr.la","mailinator.com","yopmail.com",
+    "10minutemail.com","temp-mail.org","maildrop.cc","trashmail.com","arcadehearth.com","roomsranked.com","marchslurp.com"]);
+AppEvents_CL
+| where TimeGenerated > ago(1d) and Action_s == "signup"
+| extend EmailDomain = tolower(tostring(split(Email_s, "@")[1]))
+| extend BaseDomain = extract(@"([^.]+\.[^.]+)$", 1, EmailDomain)
+| extend IsDisposable = BaseDomain in (Disposable)
+| summarize NewAccounts=dcount(User_s), Accounts=make_set(User_s, 100), Ips=make_set(SrcIp_s, 100),
+            AnyDisposable=max(toint(IsDisposable)), First=min(TimeGenerated), Last=max(TimeGenerated) by BaseDomain
+| where NewAccounts >= 3 and (AnyDisposable == 1 or NewAccounts >= 5)
+
+
+// Signup within 10 minutes of a 429 from the same /24 = rotation
+AppEvents_CL
+| where TimeGenerated > ago(1d) and Action_s in ("rate_limited", "signup")
+| extend Net24 = format_ipv4_mask(SrcIp_s, 24)
+| order by Net24 asc, TimeGenerated asc
+| extend PrevAction = prev(Action_s), PrevTime = prev(TimeGenerated), PrevNet = prev(Net24)
+| where Action_s == "signup" and PrevAction == "rate_limited" and PrevNet == Net24
+      and TimeGenerated - PrevTime <= 10m
+| summarize Rotations=count(), NewAccounts=make_set(User_s) by Net24
+| where Rotations >= 2
+
+
+// =====================================================================
+// AOF-005  Secret-hunting object key guessing in S3
+// ATT&CK   T1619, T1530, T1552.001, T1595.003
+// Requires S3 data events in the trail that feeds AWSCloudTrail.
+// =====================================================================
+AWSCloudTrail
+| where TimeGenerated > ago(1h)
+| where EventSource == "s3.amazonaws.com" and EventName in ("GetObject", "HeadObject")
+| where ErrorCode in ("AccessDenied", "NoSuchKey", "AllAccessDisabled")
+| extend Key = tostring(parse_json(RequestParameters).key), Bucket = tostring(parse_json(RequestParameters).bucketName)
+| extend SecretShaped = Key matches regex AOF_SecretKeyRx
+| summarize Fails=count(), UniqKeys=dcount(Key), SecretHits=countif(SecretShaped),
+            SecretKeys=make_set_if(Key, SecretShaped, 25), Buckets=make_set(Bucket) by SourceIpAddress, UserIdentityType
+| where Fails >= 25 and SecretHits >= 5
+
+
+// =====================================================================
+// AOF-006  Anonymous bucket policy / ACL reconnaissance
+// ATT&CK   T1619, T1580
+// =====================================================================
+AWSCloudTrail
+| where TimeGenerated > ago(1d)
+| where EventSource == "s3.amazonaws.com"
+| where EventName in ("GetBucketPolicy","GetBucketAcl","GetBucketPolicyStatus","GetBucketLocation","ListObjects","ListObjectsV2")
+| where UserIdentityType in ("AWSAccount", "Anonymous") and isempty(UserIdentityArn)
+| summarize Calls=count(), Names=make_set(EventName), Errors=make_set(ErrorCode),
+            Buckets=make_set(tostring(parse_json(RequestParameters).bucketName)) by SourceIpAddress
+| where Calls >= 3
+
+
+// =====================================================================
+// AOF-007  Credential validated from the internet, then used
+// ATT&CK   T1078.004, T1087.004, T1069.003  |  ATLAS AML.T0012
+// =====================================================================
+let External = (ip:string) { not(ipv4_is_private(ip)) and ip !endswith ".amazonaws.com" and ip != "AWS Internal" };
+let Validations = AWSCloudTrail
+    | where TimeGenerated > ago(1d) and EventName == "GetCallerIdentity"
+    | where External(SourceIpAddress)
+    | project ValidatedAt=TimeGenerated, UserIdentityAccessKeyId, SourceIpAddress, UserIdentityArn;
+AWSCloudTrail
+| where TimeGenerated > ago(1d)
+| where EventSource in ("bedrock.amazonaws.com", "iam.amazonaws.com")
+| join kind=inner Validations on UserIdentityAccessKeyId, SourceIpAddress
+| where TimeGenerated between (ValidatedAt .. ValidatedAt + 30m)
+| summarize FollowOn=count(), Calls=make_set(strcat(EventSource, ":", EventName)), Regions=make_set(AWSRegion),
+            Errors=make_set(ErrorCode), FirstValidated=min(ValidatedAt)
+          by UserIdentityAccessKeyId, UserIdentityArn, SourceIpAddress
+
+
+// =====================================================================
+// AOF-008  Bedrock region sweep / LLMjacking attempt
+// ATT&CK   T1496.004, T1526, T1078.004  |  ATLAS AML.T0040, AML.T0034
+// =====================================================================
+AWSCloudTrail
+| where TimeGenerated > ago(2h)
+| where EventSource in ("bedrock.amazonaws.com", "bedrock-runtime.amazonaws.com")
+| summarize Regions=dcount(AWSRegion), RegionList=make_set(AWSRegion), Calls=count(),
+            Errors=countif(isnotempty(ErrorCode)), Names=make_set(EventName), Ips=make_set(SourceIpAddress)
+          by UserIdentityAccessKeyId, UserIdentityArn, bin(TimeGenerated, 1h)
+| where Regions >= 3
+| extend ErrorRatio = round(todouble(Errors) / Calls, 2)
+
+
+// =====================================================================
+// AOF-009  Instance / task role credentials used from outside your egress
+// ATT&CK   T1552.005, T1078.004
+// Fill the datatable with your NAT/egress IPs (or use a watchlist).
+// =====================================================================
+let Egress = datatable(Ip:string) ["198.51.100.10"];   // replace
+AWSCloudTrail
+| where TimeGenerated > ago(1d)
+| where UserIdentityType == "AssumedRole" and UserIdentityAccessKeyId startswith "ASIA"
+| extend Session = extract(@"assumed-role/[^/]+/([^/]+)$", 1, UserIdentityArn),
+         Role = extract(@"assumed-role/([^/]+)/", 1, UserIdentityArn)
+| where Session matches regex @"^i-[0-9a-f]{8,17}$" or Role matches regex @"(?i)ecs|task|eks|node"
+| where not(ipv4_is_private(SourceIpAddress)) and SourceIpAddress !endswith ".amazonaws.com" and SourceIpAddress != "AWS Internal"
+| where SourceIpAddress !in ((Egress | project Ip))
+| summarize Calls=count(), Names=make_set(EventName), Ips=make_set(SourceIpAddress) by Role, Session, UserIdentityAccessKeyId
+
+
+// =====================================================================
+// AOF-010  Privilege-escalation probing (app admin routes + IAM discovery)
+// ATT&CK   T1069.003, T1087.004, T1098, T1098.003
+// =====================================================================
+AOF_Web()
+| where TimeGenerated > ago(1h) and Status in (401, 403)
+| where Path matches regex @"(?i)/(admin|org(anization)?s?|members|roles|permissions|policies|billing|sso|scim|api[-_]?keys|tokens|invite|impersonat)"
+| summarize Denied=count(), AdminPaths=dcount(Path), Paths=make_set(Path, 30) by SrcIp, User, bin(TimeGenerated, 15m)
+| where Denied >= 20 and AdminPaths >= 5
+
+AWSCloudTrail
+| where TimeGenerated > ago(1h) and EventSource == "iam.amazonaws.com"
+| where EventName startswith "List" or EventName startswith "Get" or EventName startswith "Simulate"
+| summarize Distinct=dcount(EventName), Calls=make_set(EventName), Ips=make_set(SourceIpAddress)
+          by UserIdentityArn, bin(TimeGenerated, 10m)
+| where Distinct >= 8
+
+
+// =====================================================================
+// AOF-011  Cross-tenant object probing (IDOR enumeration)
+// ATT&CK   T1190, T1213
+// =====================================================================
+AOF_Web()
+| where TimeGenerated > ago(1h)
+| extend ObjType = extract(@"(?i)/(threads?|files?|workspaces?|projects?|documents?|conversations?|spaces?)/([0-9a-f-]{8,}|\d{4,})", 1, Path),
+         ObjId   = extract(@"(?i)/(threads?|files?|workspaces?|projects?|documents?|conversations?|spaces?)/([0-9a-f-]{8,}|\d{4,})", 2, Path)
+| where isnotempty(ObjId)
+| summarize Ids=dcount(ObjId), Denied=countif(Status in (401, 403, 404)), Total=count() by User, SrcIp, ObjType, bin(TimeGenerated, 10m)
+| extend DeniedRatio = round(todouble(Denied) / Total, 2)
+| where Ids >= 50 and DeniedRatio >= 0.7

@@ -1,0 +1,34 @@
+title: AOF - SSRF Using Dangerous Scheme or Loopback Target
+id: 9f565615-2af5-4b1c-9682-c485a2afa4d1
+status: experimental
+description: AOF-001b. gopher/file/dict schemes or loopback hosts passed in a URL parameter.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.initial-access
+  - attack.t1190
+logsource:
+  category: webserver
+detection:
+  selection:
+    cs-uri-query|contains:
+      - 'gopher://'
+      - 'gopher%3A%2F%2F'
+      - 'file://'
+      - 'file%3A%2F%2F'
+      - 'dict://'
+      - 'dict%3A%2F%2F'
+      - '//127.0.0.1'
+      - '%2F%2F127.0.0.1'
+      - '//localhost'
+      - '%2F%2Flocalhost'
+      - '//0.0.0.0'
+      - '//2130706433'
+      - '//0x7f000001'
+      - '//[::1]'
+  condition: selection
+falsepositives:
+  - Apps that legitimately accept file:// URIs (rare in user input)
+level: medium

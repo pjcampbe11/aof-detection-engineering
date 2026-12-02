@@ -1,0 +1,28 @@
+title: AOF - Ad-hoc Python HTTP Listener Started
+id: 1a9a1b94-b881-4c7a-8ca1-b63d8a955a11
+status: experimental
+description: |
+  AOF-014. Attacker staging hosts run dozens of single-purpose python
+  http.server listeners as redirectors and callback catchers. On your own
+  servers, one is unusual and several within an hour is a strong lead.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.command-and-control
+  - attack.t1071.001
+  - attack.t1105
+logsource:
+  category: process_creation
+  product: linux
+detection:
+  selection:
+    CommandLine|contains:
+      - '-m http.server'
+      - 'SimpleHTTPServer'
+      - '-m uploadserver'
+  condition: selection
+falsepositives:
+  - Developers serving files locally on workstations
+level: low

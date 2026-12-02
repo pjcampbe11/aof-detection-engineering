@@ -1,0 +1,127 @@
+``` ============================================================================
+ aof_cloud.spl - AWS CloudTrail / S3 / Kubernetes detections
+ Field names: Splunk Add-on for AWS (aws:cloudtrail). S3 object reads need
+ CloudTrail *data events* on the bucket, or use the S3 access log variant.
+============================================================================ ```
+
+
+``` =====================================================================
+ AOF-005  Secret-hunting object key guessing in S3
+ ATT&CK    T1619, T1530, T1552.001, T1595.003
+ Case study: 3,681 failed lookups over >3,300 keys in 14 hours, keys like
+ .env.production, .aws/credentials, state.tfstate.
+===================================================================== ```
+`aof_cloudtrail` eventSource="s3.amazonaws.com" eventName IN ("GetObject","HeadObject")
+    errorCode IN ("AccessDenied","NoSuchKey","AllAccessDisabled")
+| rename requestParameters.key as key requestParameters.bucketName as bucket
+| eval secret_shaped=if(match(key, `aof_secret_key_rx`),1,0)
+| bin _time span=1h
+| stats count dc(key) as uniq_keys sum(secret_shaped) as secret_hits
+        values(eval(if(secret_shaped=1,key,null()))) as secret_keys values(bucket) as buckets
+        values(userIdentity.type) as identity_types by sourceIPAddress _time
+| where count>=25 AND secret_hits>=5
+| sort - count
+
+``` S3 server access log variant ```
+`aof_s3_access` operation IN ("REST.GET.OBJECT","REST.HEAD.OBJECT") http_status IN (403,404)
+| eval secret_shaped=if(match(key, `aof_secret_key_rx`),1,0)
+| bin _time span=1h
+| stats count dc(key) as uniq_keys sum(secret_shaped) as secret_hits by remote_ip bucket_name _time
+| where count>=25 AND secret_hits>=5
+
+
+``` =====================================================================
+ AOF-006  Anonymous bucket policy / ACL reconnaissance
+ ATT&CK    T1619, T1580
+===================================================================== ```
+`aof_cloudtrail` eventSource="s3.amazonaws.com"
+    eventName IN ("GetBucketPolicy","GetBucketAcl","GetBucketPolicyStatus","GetBucketLocation","ListObjects","ListObjectsV2")
+    (userIdentity.type="AWSAccount" OR userIdentity.type="Anonymous") NOT userIdentity.arn=*
+| stats count values(eventName) as calls values(errorCode) as errors dc(requestParameters.bucketName) as buckets
+        values(requestParameters.bucketName) as bucket_names by sourceIPAddress userIdentity.accountId
+| where count>=3
+
+
+``` =====================================================================
+ AOF-007  Credential validation from the internet, then use
+ ATT&CK    T1078.004, T1087.004, T1069.003   |  ATLAS AML.T0012
+ The agent only tests complete key pairs, and tests them with
+ sts:GetCallerIdentity. Paired with follow-on Bedrock/IAM calls from the
+ same IP + key inside 30 minutes, it's a strong signal.
+===================================================================== ```
+`aof_cloudtrail` (eventName="GetCallerIdentity" OR eventSource IN ("bedrock.amazonaws.com","iam.amazonaws.com"))
+| rename userIdentity.accessKeyId as access_key userIdentity.arn as arn
+| where NOT cidrmatch("10.0.0.0/8",sourceIPAddress) AND NOT cidrmatch("172.16.0.0/12",sourceIPAddress)
+        AND NOT cidrmatch("192.168.0.0/16",sourceIPAddress) AND NOT like(sourceIPAddress,"%.amazonaws.com")
+| eval is_validate=if(eventName="GetCallerIdentity",1,0)
+| sort 0 _time
+| streamstats time_window=30m sum(is_validate) as validates_in_window by access_key sourceIPAddress
+| where is_validate=0 AND validates_in_window>=1
+| stats count min(_time) as first max(_time) as last values(eventSource) as services values(eventName) as calls
+        values(awsRegion) as regions values(errorCode) as errors by access_key arn sourceIPAddress
+| convert ctime(first) ctime(last)
+
+
+``` =====================================================================
+ AOF-008  Bedrock region sweep / LLMjacking attempt
+ ATT&CK    T1496.004, T1526, T1078.004   |  ATLAS AML.T0040, AML.T0034
+ "If the key's home region fails, sweep ALL Bedrock regions" was in the
+ operator prompt. Legit workloads live in one or two regions.
+===================================================================== ```
+`aof_cloudtrail` eventSource IN ("bedrock.amazonaws.com","bedrock-runtime.amazonaws.com")
+| rename userIdentity.accessKeyId as access_key userIdentity.arn as arn
+| bin _time span=1h
+| stats dc(awsRegion) as regions values(awsRegion) as region_list count
+        count(eval(isnotnull(errorCode))) as errors values(eventName) as calls
+        values(sourceIPAddress) as src_ips by access_key arn _time
+| where regions>=3
+| eval error_ratio=round(errors/count,2)
+| sort - regions
+
+``` companion: model-access / account-config changes on Bedrock by anyone
+    who isn't your platform team. Edit the allowlist. ```
+`aof_cloudtrail` eventSource="bedrock.amazonaws.com"
+    (eventName="Put*" OR eventName="Create*" OR eventName="Update*" OR eventName="Delete*")
+    NOT userIdentity.arn IN ("arn:aws:iam::*:role/PlatformAdmin*")
+| table _time userIdentity.arn sourceIPAddress awsRegion eventName errorCode requestParameters*
+
+
+``` =====================================================================
+ AOF-009  Instance / task role credentials used outside your network
+ ATT&CK    T1552.005, T1078.004
+ If an SSRF ever lands, IMDS creds (ASIA..., session = instance ID) get
+ replayed from the attacker's box. GuardDuty
+ InstanceCredentialExfiltration.* covers this too; this is the DIY version.
+ Replace the egress lookup with your NAT/egress IP list.
+===================================================================== ```
+`aof_cloudtrail` userIdentity.type="AssumedRole" userIdentity.accessKeyId="ASIA*"
+| rex field=userIdentity.arn "assumed-role/(?<role>[^/]+)/(?<session>[^/]+)$"
+| where match(session, "^i-[0-9a-f]{8,17}$") OR match(role, "(?i)ecs|task|eks|node")
+| lookup aof_egress_ips ip AS sourceIPAddress OUTPUT is_ours
+| where isnull(is_ours) AND NOT like(sourceIPAddress, "%.amazonaws.com") AND sourceIPAddress!="AWS Internal"
+| stats count values(eventName) as calls values(sourceIPAddress) as src_ips by role session userIdentity.accessKeyId
+
+
+``` =====================================================================
+ AOF-010b  IAM permission discovery burst by a single principal
+ ATT&CK    T1069.003, T1087.004, T1098.003
+===================================================================== ```
+`aof_cloudtrail` eventSource="iam.amazonaws.com"
+    (eventName="List*" OR eventName="Get*" OR eventName="Simulate*")
+| rename userIdentity.arn as arn
+| bin _time span=10m
+| stats dc(eventName) as distinct_calls count values(eventName) as calls values(sourceIPAddress) as src by arn _time
+| where distinct_calls>=8
+
+
+``` =====================================================================
+ AOF-015  Kubernetes secret enumeration by a workload identity
+ ATT&CK    T1552.007, T1613
+===================================================================== ```
+`aof_k8s_audit` objectRef.resource="secrets" verb IN ("list","get","watch")
+| rename user.username as k8s_user
+| where like(k8s_user, "system:serviceaccount:%")
+| bin _time span=10m
+| stats dc(objectRef.namespace) as namespaces dc(objectRef.name) as secrets count
+        values(sourceIPs{}) as src values(userAgent) as ua by k8s_user _time
+| where namespaces>=2 OR secrets>=10

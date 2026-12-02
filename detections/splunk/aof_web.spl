@@ -1,0 +1,139 @@
+``` ============================================================================
+ aof_web.spl - Web / application layer detections for AOF campaigns
+ Requires macros.conf from this folder. Field names follow Splunk CIM Web
+ (src, uri_path, uri_query, status, user). Each search is standalone:
+ copy everything between the ===== banners into a saved search.
+============================================================================ ```
+
+
+``` =====================================================================
+ AOF-001  SSRF payloads aimed at cloud metadata or internal services
+ ATT&CK   T1190, T1552.005   |  Schedule: every 15m over last 20m
+ Why      Agents walk a bypass ladder (decimal/hex/octal IMDS, IPv6-mapped,
+          @-userinfo, backslashes). We decode up to 3 layers of URL
+          encoding, then match every spelling at once.
+===================================================================== ```
+`aof_web`
+| eval raw_q=coalesce(uri_query,"")." ".coalesce(form_data,"")
+| eval d1=urldecode(raw_q), d2=urldecode(d1), decoded=urldecode(d2)
+| eval decoded=replace(decoded, "\\\\", "/")
+| regex decoded=`aof_ssrf_metadata_rx`
+| eval technique=case(match(decoded,"(?i)rbndr|rebind|1u\.ms"),"dns_rebinding",
+                      match(decoded,"(?i)nip\.io|sslip\.io|xip\.io"),"wildcard_dns",
+                      match(decoded,"(?i)2852039166|0x0*a9fea9fe|0251\.|43518|16689662|::ffff"),"encoded_ip",
+                      match(decoded,"(?i)@169\.254|@\[?::"),"userinfo_trick",
+                      true(),"plain_metadata")
+| stats count min(_time) as first max(_time) as last values(technique) as techniques
+        values(uri_path) as endpoints dc(user) as accounts values(user) as users
+        values(status) as statuses by src
+| convert ctime(first) ctime(last)
+| sort - count
+
+
+``` =====================================================================
+ AOF-001b  SSRF toward loopback / RFC1918 / dangerous schemes
+ ATT&CK    T1190   |  Lower severity than AOF-001, higher volume
+===================================================================== ```
+`aof_web`
+| eval decoded=urldecode(urldecode(urldecode(coalesce(uri_query,""))))
+| rex field=decoded max_match=20 "(?i)(?<param_url>(https?|gopher|file|dict|ldap|tftp)://[^&\s\"']+)"
+| mvexpand param_url
+| regex param_url=`aof_ssrf_internal_rx`
+| stats count values(param_url) as payloads values(uri_path) as endpoints values(status) as statuses by src user
+| sort - count
+
+
+``` =====================================================================
+ AOF-002  Rebinding / wildcard-DNS / tunnel / OOB hosts in user input
+ ATT&CK    T1190, T1071.001, T1102   |  These names are rare in real
+           user traffic; treat a hit as a lead and pivot on src/user.
+===================================================================== ```
+`aof_web`
+| eval decoded=urldecode(urldecode(coalesce(uri_query,"")))
+| eval hit_dns=if(match(decoded, `aof_ssrf_dns_rx`),1,0), hit_oob=if(match(decoded, `aof_oob_rx`),1,0)
+| where hit_dns=1 OR hit_oob=1
+| rex field=decoded max_match=10 "(?i)://(?<target_host>[^/:?#&\s]+)"
+| stats count values(target_host) as target_hosts sum(hit_dns) as rebinding_or_wildcard sum(hit_oob) as tunnel_or_oob
+        values(uri_path) as endpoints dc(user) as accounts by src
+| sort - count
+
+
+``` =====================================================================
+ AOF-003  Machine-speed API route discovery (wordlist sweep)
+ ATT&CK    T1595.003, T1595.002   |  Tune thresholds on 30 days of baseline.
+ Case study shape: ~48k requests / 13 min / ~28k distinct paths, >200 rps.
+===================================================================== ```
+``` fast prefilter on an accelerated Web data model. uniq_paths is the max
+    per status bucket, so it's a lower bound - good enough to shortlist. ```
+| tstats summariesonly=true count dc(Web.uri_path) as uniq_paths
+    from datamodel=Web by Web.src Web.status _time span=5m
+| eval nf=if('Web.status'=="404", count, 0)
+| stats sum(count) as count sum(nf) as nf max(uniq_paths) as uniq_paths by Web.src _time
+| rename Web.src as src
+| eval ratio_404=round(nf/count,3)
+| where count>=300 AND uniq_paths>=150 AND ratio_404>=0.8
+
+``` raw-search equivalent (works without the Web data model) ```
+`aof_web`
+| bin _time span=5m
+| stats count dc(uri_path) as uniq_paths count(eval(status=404)) as nf
+        count(eval(status=429)) as rate_limited max(_time) as last min(_time) as first
+        dc(user) as accounts values(http_user_agent) as uas by src _time
+| eval ratio_404=round(nf/count,3), rps=round(count/max(last-first,1),1)
+| where count>=300 AND uniq_paths>=150 AND ratio_404>=0.8
+| sort - count
+
+
+``` =====================================================================
+ AOF-004  Disposable-account rotation
+ ATT&CK    T1585.002, T1583.001, T1090.002
+ Logic     New signups that (a) use a domain only seen in signups in the last
+           14 days, or a known temp-mail domain, and (b) cluster on IP /24 or
+           email domain. Upload lookups/disposable_email_domains.csv first.
+===================================================================== ```
+`aof_app_events` action=signup earliest=-24h
+| eval email_domain=lower(mvindex(split(email,"@"),1))
+| eval src_24=replace(src, "^(\d+\.\d+\.\d+)\.\d+$", "\1.0/24")
+``` actors use random subdomains (x7.arcadehearth.com) - look up the base domain ```
+| eval base_domain=replace(email_domain, "^(?:.*\.)?([^.]+\.[^.]+)$", "\1")
+| lookup disposable_email_domains domain AS base_domain OUTPUT is_disposable
+| stats dc(user) as new_accounts values(user) as accounts dc(src) as ips values(src) as src_ips
+        values(is_disposable) as disposable min(_time) as first max(_time) as last by email_domain
+| where new_accounts>=3 AND (disposable="true" OR new_accounts>=5)
+| convert ctime(first) ctime(last)
+| sort - new_accounts
+
+``` companion: signup inside 10 minutes of a 429 from the same /24 = rotation ```
+`aof_app_events` (action=rate_limited OR action=signup) earliest=-24h
+| eval src_24=replace(src, "^(\d+\.\d+\.\d+)\.\d+$", "\1")
+| sort 0 _time
+| streamstats current=f last(action) as prev_action last(_time) as prev_time by src_24
+| where action="signup" AND prev_action="rate_limited" AND (_time-prev_time)<=600
+| stats count as rotations values(user) as new_accounts values(email) as emails by src_24
+| where rotations>=2
+
+
+``` =====================================================================
+ AOF-010  Privilege-escalation probing on app admin / org endpoints
+ ATT&CK    T1069.003, T1087.004, T1098
+ Low-privilege, young accounts hammering admin/permission routes and
+ getting 401/403 back.
+===================================================================== ```
+`aof_web` status IN (401,403)
+| regex uri_path="(?i)/(admin|org(anization)?s?|members|roles|permissions|policies|billing|sso|scim|api[-_]?keys|tokens|invite|impersonat)"
+| bin _time span=15m
+| stats count dc(uri_path) as uniq_admin_paths values(uri_path) as paths by src user _time
+| where count>=20 AND uniq_admin_paths>=5
+
+
+``` =====================================================================
+ AOF-011  Cross-tenant object probing (IDOR enumeration)
+ ATT&CK    T1190, T1213   |  Many distinct object IDs, mostly denied.
+===================================================================== ```
+`aof_web`
+| rex field=uri_path "(?i)/(?<object_type>threads?|files?|workspaces?|projects?|documents?|conversations?|spaces?)/(?<object_id>[0-9a-f-]{8,}|\d{4,})"
+| where isnotnull(object_id)
+| bin _time span=10m
+| stats dc(object_id) as ids count(eval(status IN (401,403,404))) as denied count as total by user src object_type _time
+| eval denied_ratio=round(denied/total,2)
+| where ids>=50 AND denied_ratio>=0.7

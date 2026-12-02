@@ -1,0 +1,113 @@
+// ============================================================================
+// aof_defender_endpoint.kql - Microsoft Defender XDR advanced hunting
+// Tables: DeviceNetworkEvents, DeviceProcessEvents, DeviceEvents.
+// Works in Defender advanced hunting and in Sentinel with the XDR connector.
+// Each block between banners is one custom detection rule.
+// ============================================================================
+
+
+// =====================================================================
+// AOF-012  Unexpected process talking to cloud metadata (SSRF landed)
+// ATT&CK   T1552.005
+// =====================================================================
+let MetadataIps = dynamic(["169.254.169.254","169.254.170.2","169.254.170.23","fd00:ec2::254","100.100.100.200"]);
+let KnownAgents = dynamic(["amazon-ssm-agent.exe","ssm-agent-worker.exe","amazon-cloudwatch-agent.exe","ec2launch.exe",
+    "windowsazureguestagent.exe","waappagent.exe","googleguestagent.exe","amazon-ssm-agent","cloud-init","google_guest_agent","waagent"]);
+DeviceNetworkEvents
+| where Timestamp > ago(1d)
+| where RemoteIP in (MetadataIps)
+| where tolower(InitiatingProcessFileName) !in (KnownAgents)
+| summarize Connections=count(), First=min(Timestamp), Last=max(Timestamp), Ports=make_set(RemotePort),
+            CmdLines=make_set(InitiatingProcessCommandLine, 10)
+          by DeviceName, InitiatingProcessFileName, InitiatingProcessAccountName
+| extend LikelySsrf = InitiatingProcessFileName in~ ("w3wp.exe","java.exe","java","node.exe","node","python.exe","python3","php-fpm","php.exe","dotnet.exe","dotnet")
+
+
+// =====================================================================
+// AOF-002b  Endpoint DNS for rebinding / wildcard / OOB services
+// ATT&CK   T1071.004, T1568
+// =====================================================================
+let RebindOob = @"(?i)\.(rbndr\.us|rebind\.it|rebind\.network|1u\.ms|nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|ngrok(-free)?\.(io|app)|trycloudflare\.com|loca\.lt|serveo\.net|oast\.(fun|me|live|site|online|pro)|interact\.sh|oastify\.com|burpcollaborator\.net|webhook\.site|pipedream\.net|dnslog\.cn)$";
+union
+    (DeviceEvents
+        | where Timestamp > ago(1d) and ActionType == "DnsQueryResponse"
+        | extend Query = tostring(parse_json(AdditionalFields).DnsQueryString)),
+    (DeviceNetworkEvents
+        | where Timestamp > ago(1d) and isnotempty(RemoteUrl)
+        | extend Query = tostring(parse_url(iff(RemoteUrl contains "://", RemoteUrl, strcat("http://", RemoteUrl))).Host))
+| where Query matches regex RebindOob
+| summarize Hits=count(), Queries=make_set(Query, 50), Procs=make_set(InitiatingProcessFileName) by DeviceName
+
+
+// =====================================================================
+// AOF-013  AOF harness tooling on a host you own
+// ATT&CK   T1213.003, T1552.001, T1595.002, T1593.003
+// Fires when 3+ distinct tool kinds run on one device within 24h.
+// =====================================================================
+DeviceProcessEvents
+| where Timestamp > ago(1d)
+| extend Cmd = tolower(ProcessCommandLine), Fn = tolower(FileName)
+| extend Tool = case(
+        Cmd has "cat-file" and Cmd has "--batch-all-objects", "git_history_mining",
+        Cmd matches regex @"git(\.exe)?\s+log\s+.*-p.*--all", "git_history_mining",
+        Fn in ("gitleaks","gitleaks.exe","trufflehog","trufflehog.exe"), "secret_scanner",
+        Fn in ("nuclei","nuclei.exe"), "vuln_scanner",
+        Fn in ("mitmproxy","mitmdump","mitmweb","mitmdump.exe"), "traffic_interception",
+        Cmd has "playwright" and Cmd has "headless", "headless_browser",
+        Cmd has "get-caller-identity", "cred_validation",
+        Cmd has "/home/kali/workspace", "kali_workspace",
+        "")
+| where isnotempty(Tool)
+| summarize ToolKinds=dcount(Tool), Tools=make_set(Tool), Execs=count(), Samples=make_set(ProcessCommandLine, 10),
+            First=min(Timestamp), Last=max(Timestamp) by DeviceName, AccountName
+| where ToolKinds >= 3
+
+
+// =====================================================================
+// AOF-014  Ad-hoc Python HTTP listeners / callback receivers
+// ATT&CK   T1071.001, T1105, T1583.003
+// =====================================================================
+DeviceProcessEvents
+| where Timestamp > ago(1d)
+| where ProcessCommandLine has_any ("-m http.server", "SimpleHTTPServer", "-m uploadserver")
+| summarize Listeners=count(), Cmds=make_set(ProcessCommandLine, 20) by DeviceName, AccountName, bin(Timestamp, 1h)
+| where Listeners >= 3
+
+// listening-socket view: one python process family holding many ports
+DeviceNetworkEvents
+| where Timestamp > ago(1d) and ActionType == "ListeningConnectionCreated"
+| where InitiatingProcessFileName in~ ("python", "python3", "python.exe", "python3.exe")
+| summarize Ports=dcount(LocalPort), PortList=make_set(LocalPort, 50) by DeviceName, bin(Timestamp, 1h)
+| where Ports >= 5
+
+
+// =====================================================================
+// AOF-015  Credential stores and Kubernetes secrets read in bulk
+// ATT&CK   T1552.007, T1555, T1552.001
+// =====================================================================
+DeviceProcessEvents
+| where Timestamp > ago(1d)
+| where (FileName in~ ("kubectl","kubectl.exe") and ProcessCommandLine has "secret" and ProcessCommandLine has_any ("-A","--all-namespaces","-o yaml","-o json"))
+     or ProcessCommandLine has_any ("/var/run/secrets/kubernetes.io/serviceaccount/token", ".aws/credentials", "Login Data", "logins.json", "key4.db", ".git-credentials")
+| project Timestamp, DeviceName, AccountName, FileName, ProcessCommandLine, InitiatingProcessFileName
+
+
+// =====================================================================
+// AOF-016  Persistent command runner (poll-and-exec beacon)
+// ATT&CK   T1059.004, T1105, T1071.001
+// =====================================================================
+DeviceProcessEvents
+| where Timestamp > ago(1d)
+| where ProcessCommandLine matches regex @"(?i)(while\s+(true|:)\s*;?\s*do.*(curl|wget).*\|\s*(ba)?sh|curl\s+-fsSL[^|]*\|\s*(ba)?sh|nohup\s+sh\s+-c.*curl|python3?\s+-c.*urllib.*exec\()"
+| project Timestamp, DeviceName, AccountName, ProcessCommandLine, InitiatingProcessFileName, InitiatingProcessCommandLine
+
+// cadence version: very regular outbound to the same public IP
+DeviceNetworkEvents
+| where Timestamp > ago(1d) and ActionType == "ConnectionSuccess" and RemoteIPType == "Public"
+| project Timestamp, DeviceName, InitiatingProcessFileName, RemoteIP, RemotePort
+| order by DeviceName, InitiatingProcessFileName, RemoteIP, Timestamp asc
+| extend Gap = datetime_diff('second', Timestamp, prev(Timestamp)),
+         Same = DeviceName == prev(DeviceName) and RemoteIP == prev(RemoteIP) and InitiatingProcessFileName == prev(InitiatingProcessFileName)
+| where Same
+| summarize Beats=count(), AvgGap=avg(Gap), SdGap=stdev(Gap) by DeviceName, InitiatingProcessFileName, RemoteIP, RemotePort
+| where Beats >= 60 and AvgGap between (20.0 .. 300.0) and SdGap < AvgGap * 0.15

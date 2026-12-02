@@ -1,0 +1,39 @@
+title: AOF - Harness Recon Tooling on Windows Host
+id: 856d05b6-620d-4214-bc9a-3e7d783dbffa
+status: experimental
+description: AOF-013 (Windows). Git object mining, secret scanners and AWS key validation from the CLI.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.collection
+  - attack.t1213.003
+  - attack.credential-access
+  - attack.t1552.001
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection_git_objects:
+    CommandLine|contains|all:
+      - 'cat-file'
+      - '--batch-all-objects'
+  selection_scanners:
+    Image|endswith:
+      - '\gitleaks.exe'
+      - '\trufflehog.exe'
+      - '\nuclei.exe'
+      - '\mitmdump.exe'
+  selection_sts:
+    CommandLine|contains|all:
+      - 'sts'
+      - 'get-caller-identity'
+    ParentImage|endswith:
+      - '\python.exe'
+      - '\node.exe'
+      - '\cmd.exe'
+  condition: 1 of selection_*
+falsepositives:
+  - Approved security tooling and developer workstations
+level: medium

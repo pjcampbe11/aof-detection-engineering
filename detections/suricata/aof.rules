@@ -1,0 +1,33 @@
+# aof.rules - Suricata 7.x rules for AOF campaign traffic
+# Place behind TLS termination (or on the ALB/ingress mirror) so http.* buffers
+# see plaintext. SIDs 9260001-9260099 reserved for this repo.
+
+# --- AOF-001: SSRF metadata targets in request URI (http.uri is normalized/decoded)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF cloud metadata IP in request URI"; flow:established,to_server; http.uri; content:"169.254.169.254"; fast_pattern; classtype:web-application-attack; metadata:attack_target Web_Server, mitre_technique_id T1552.005; sid:9260001; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF ECS task-metadata IP in request URI"; flow:established,to_server; http.uri; content:"169.254.170.2"; classtype:web-application-attack; sid:9260002; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF decimal-encoded IMDS (2852039166)"; flow:established,to_server; http.uri; content:"2852039166"; classtype:web-application-attack; sid:9260003; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF hex-encoded IMDS (0xa9fea9fe)"; flow:established,to_server; http.uri; content:"0xa9fea9fe"; nocase; classtype:web-application-attack; sid:9260004; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF octal-encoded IMDS"; flow:established,to_server; http.uri; content:"0251.0376.0251.0376"; classtype:web-application-attack; sid:9260005; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF IPv6-mapped IMDS"; flow:established,to_server; http.uri; pcre:"/::ffff:(a9fe:a9fe|169\.254\.169\.254)/i"; classtype:web-application-attack; sid:9260006; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF IMDS path in user-supplied URL"; flow:established,to_server; http.uri; pcre:"/(url|uri|target|link|src|href|callback|redirect|next|to|image|feed|webhook)=[^&]*(\/latest\/(meta-data|api\/token|user-data)|\/computeMetadata\/v1|\/v2\/credentials)/i"; classtype:web-application-attack; sid:9260007; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001 SSRF metadata in POST body"; flow:established,to_server; http.method; content:"POST"; http.request_body; pcre:"/(169\.254\.169\.254|2852039166|0xa9fea9fe|169\.254\.170\.2|metadata\.google\.internal)/i"; classtype:web-application-attack; sid:9260008; rev:1;)
+
+# --- AOF-001b: dangerous schemes passed as parameters
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-001b SSRF gopher/dict/file scheme in parameter"; flow:established,to_server; http.uri; pcre:"/=(gopher|dict|file|ldap|tftp):\/\//i"; classtype:web-application-attack; sid:9260010; rev:1;)
+
+# --- AOF-002: rebinding / wildcard DNS names in user input (HTTP side)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-002 DNS-rebinding hostname in request (rbndr)"; flow:established,to_server; http.uri; content:".rbndr.us"; nocase; classtype:web-application-attack; sid:9260020; rev:1;)
+alert http any any -> $HTTP_SERVERS any (msg:"AOF-002 Wildcard-IP hostname in request (nip.io/sslip.io)"; flow:established,to_server; http.uri; pcre:"/[\d.\-a-f]+\.(nip\.io|sslip\.io|xip\.io)/i"; classtype:web-application-attack; sid:9260021; rev:1;)
+
+# --- AOF-002b: server-side DNS lookups for the same services
+alert dns $HOME_NET any -> any any (msg:"AOF-002b DNS lookup for rbndr.us rebinding name"; dns.query; content:".rbndr.us"; nocase; endswith; classtype:policy-violation; metadata:mitre_technique_id T1568; sid:9260030; rev:1;)
+alert dns $HOME_NET any -> any any (msg:"AOF-002b DNS lookup encoding IMDS (a9fea9fe)"; dns.query; content:"a9fea9fe"; nocase; classtype:web-application-attack; sid:9260031; rev:1;)
+alert dns $HTTP_SERVERS any -> any any (msg:"AOF-002b Server resolved wildcard-IP DNS service"; dns.query; pcre:"/\.(nip\.io|sslip\.io|xip\.io)$/i"; classtype:policy-violation; sid:9260032; rev:1;)
+alert dns $HTTP_SERVERS any -> any any (msg:"AOF-002b Server resolved OOB interaction domain"; dns.query; pcre:"/\.(oast\.(fun|me|live|site|online|pro)|interact\.sh|oastify\.com|burpcollaborator\.net|dnslog\.cn)$/i"; classtype:policy-violation; sid:9260033; rev:1;)
+
+# --- AOF-003: route sweep, from the response side (one client, many 404s)
+alert http $HTTP_SERVERS any -> any any (msg:"AOF-003 High-rate 404s to one client (route discovery)"; flow:established,to_client; http.stat_code; content:"404"; threshold:type both, track by_dst, count 300, seconds 60; classtype:attempted-recon; metadata:mitre_technique_id T1595.003; sid:9260040; rev:1;)
+
+# --- AOF-017: attacker callback listener TLS profile (self-signed CN=oob)
+alert tls any any -> $HOME_NET any (msg:"AOF-017 TLS cert CN=oob (AOF callback listener profile)"; flow:established,to_client; tls.cert_subject; content:"CN=oob"; endswith; classtype:trojan-activity; metadata:mitre_technique_id T1071.001; sid:9260050; rev:1;)
+alert tls $HOME_NET any -> any any (msg:"AOF-017 Outbound TLS to server presenting CN=oob"; flow:established,to_server; tls.sni; content:"oob"; startswith; classtype:trojan-activity; sid:9260051; rev:1;)

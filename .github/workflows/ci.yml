@@ -1,0 +1,29 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dev deps
+        run: pip install yara-python pysigma pysigma-backend-splunk pyyaml
+      - name: Unit + parity + YARA tests
+        run: python -m unittest discover -s tests -v
+      - name: Sigma rules convert
+        run: |
+          python - <<'PY'
+          import glob
+          from sigma.collection import SigmaCollection
+          from sigma.backends.splunk import SplunkBackend
+          col = SigmaCollection.load_ruleset(sorted(glob.glob("detections/sigma/*.yml")))
+          out = SplunkBackend().convert(col)
+          print(f"{len(col.rules)} rules -> {len(out)} queries")
+          PY
+      - name: Suricata rules load
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q suricata
+          suricata -T -c /etc/suricata/suricata.yaml -S detections/suricata/aof.rules -l /tmp

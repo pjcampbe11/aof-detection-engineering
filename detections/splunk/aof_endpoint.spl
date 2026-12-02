@@ -1,0 +1,102 @@
+``` ============================================================================
+ aof_endpoint.spl - Host detections (Windows Sysmon, Linux, CIM Endpoint)
+ Use these on your own workloads to catch (a) an SSRF that actually landed
+ and (b) AOF tooling running on a box you own (compromised CI runner, dev
+ laptop, or an insider running a harness).
+============================================================================ ```
+
+
+``` =====================================================================
+ AOF-012  Unexpected process talking to cloud metadata
+ ATT&CK    T1552.005
+ Allowlist your cloud agents (SSM, CloudWatch, Azure guest agent etc).
+ A web worker (w3wp, java, node, python, php-fpm) here = SSRF success.
+===================================================================== ```
+`aof_sysmon` EventCode=3 DestinationIp IN ("169.254.169.254","169.254.170.2","169.254.170.23","fd00:ec2::254","100.100.100.200")
+| eval proc=lower(mvindex(split(Image,"\\"),-1))
+| search NOT proc IN ("amazon-ssm-agent.exe","ssm-agent-worker.exe","amazon-cloudwatch-agent.exe","ec2launch.exe","windowsazureguestagent.exe","waappagent.exe","googleguestagent.exe")
+| stats count min(_time) as first max(_time) as last values(DestinationPort) as ports by host proc Image User
+| convert ctime(first) ctime(last)
+
+``` Linux (Sysmon for Linux EventID 3 / EDR via CIM Network_Traffic) ```
+| tstats summariesonly=false count from datamodel=Network_Traffic
+    where All_Traffic.dest IN ("169.254.169.254","169.254.170.2") by All_Traffic.src All_Traffic.app host
+| search NOT All_Traffic.app IN ("amazon-ssm-agent","cloud-init","aws","google_guest_agent","walinuxagent")
+
+
+``` =====================================================================
+ AOF-002b  Endpoint DNS lookups for rebinding / wildcard / OOB services
+ ATT&CK    T1071.004, T1568
+ On a server, any resolution of these is worth a look - it's often the
+ server-side half of an SSRF attempt.
+===================================================================== ```
+`aof_sysmon` EventCode=22
+| eval q=lower(QueryName)
+| where match(q, `aof_ssrf_dns_rx`) OR match(q, `aof_oob_rx`)
+| stats count values(q) as queries values(QueryResults) as answers by host Image
+
+
+``` =====================================================================
+ AOF-013  AOF harness tooling executed on a host you own
+ ATT&CK    T1213.003, T1552.001, T1595.002, T1593.003
+ Each tool is normal for a security team. Fire on the combination, or on
+ these running from CI runners / app servers where they never should.
+===================================================================== ```
+| tstats summariesonly=false count min(_time) as first max(_time) as last
+    from datamodel=Endpoint.Processes
+    where (Processes.process="*git*cat-file*--batch-all-objects*"
+        OR Processes.process="*git*log*-p*--all*"
+        OR Processes.process_name IN ("gitleaks","gitleaks.exe","trufflehog","trufflehog.exe","nuclei","nuclei.exe","mitmproxy","mitmdump","mitmweb")
+        OR Processes.process="*playwright*chromium*--headless*"
+        OR Processes.process="*sts*get-caller-identity*"
+        OR Processes.process="*/home/kali/workspace*")
+    by host Processes.user Processes.process_name Processes.process Processes.parent_process_name
+| rename Processes.* as *
+| eval tool=case(like(process,"%cat-file%") OR like(process,"%log%-p%--all%"),"git_history_mining",
+                 match(process_name,"(?i)gitleaks|trufflehog"),"secret_scanner",
+                 match(process_name,"(?i)nuclei"),"vuln_scanner",
+                 match(process_name,"(?i)mitm"),"traffic_interception",
+                 like(process,"%playwright%"),"headless_browser",
+                 like(process,"%get-caller-identity%"),"cred_validation",
+                 true(),"kali_workspace")
+| stats dc(tool) as tool_kinds values(tool) as tools sum(count) as execs min(first) as first max(last) as last by host user
+| where tool_kinds>=3
+| convert ctime(first) ctime(last)
+
+
+``` =====================================================================
+ AOF-014  Ad-hoc Python HTTP listeners / callback receivers
+ ATT&CK    T1071.001, T1105, T1583.003
+ The staging server in the case study ran 207 open ports, nearly all
+ single-purpose `python -m http.server` style listeners. On your own
+ hosts, more than a couple of these is a compromise indicator.
+===================================================================== ```
+| tstats summariesonly=false count values(Processes.process) as cmdlines from datamodel=Endpoint.Processes
+    where (Processes.process="*-m http.server*" OR Processes.process="*SimpleHTTPServer*"
+        OR Processes.process="*http.server*--bind*" OR Processes.process="*-m uploadserver*")
+    by host Processes.user _time span=1h
+| rename Processes.user as user
+| where count>=3
+
+
+``` =====================================================================
+ AOF-016  Persistent command runner (polling beacon)
+ ATT&CK    T1059.004, T1105, T1071.001
+ Company B's foothold logged ~1,000 callbacks in 15 hours - roughly one
+ a minute. Look for a shell loop that fetches and executes on a timer.
+===================================================================== ```
+| tstats summariesonly=false count from datamodel=Endpoint.Processes
+    where (Processes.process="*while*true*curl*|*sh*" OR Processes.process="*while*true*wget*-O-*|*sh*"
+        OR Processes.process="*curl*-fsSL*|*bash*" OR Processes.process="*nohup*sh*-c*curl*"
+        OR Processes.process="*python*-c*urllib*exec(*")
+    by host Processes.user Processes.process Processes.parent_process_name
+
+``` cadence version: same host -> same external IP, very regular interval ```
+`aof_sysmon` EventCode=3 Initiated=true
+| where NOT cidrmatch("10.0.0.0/8",DestinationIp) AND NOT cidrmatch("172.16.0.0/12",DestinationIp) AND NOT cidrmatch("192.168.0.0/16",DestinationIp)
+| sort 0 host DestinationIp _time
+| streamstats current=f last(_time) as prev by host DestinationIp Image
+| eval gap=_time-prev
+| stats count avg(gap) as avg_gap stdev(gap) as sd_gap by host Image DestinationIp DestinationPort
+| where count>=60 AND avg_gap>=20 AND avg_gap<=300 AND sd_gap<(avg_gap*0.15)
+| sort - count

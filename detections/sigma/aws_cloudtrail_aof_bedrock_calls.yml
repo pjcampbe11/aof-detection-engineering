@@ -1,0 +1,61 @@
+title: AOF - Bedrock Model Listing or Invocation
+id: 00bc5223-1bf0-4dbf-afdf-ca62ef025338
+status: experimental
+description: |
+  AOF-008 base rule. Bedrock model discovery and invocation events. On its
+  own this is inventory; the correlation rule below turns it into the
+  region-sweep detection.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.impact
+  - attack.t1496.004
+  - attack.discovery
+  - attack.t1526
+logsource:
+  product: aws
+  service: cloudtrail
+detection:
+  selection:
+    eventSource:
+      - 'bedrock.amazonaws.com'
+      - 'bedrock-runtime.amazonaws.com'
+    eventName:
+      - 'ListFoundationModels'
+      - 'GetFoundationModelAvailability'
+      - 'InvokeModel'
+      - 'InvokeModelWithResponseStream'
+      - 'Converse'
+      - 'ConverseStream'
+  condition: selection
+falsepositives:
+  - Normal Bedrock usage; do not alert on this rule alone
+level: informational
+---
+title: AOF - Bedrock Region Sweep by One Credential
+id: 234bf6ee-3ca7-4cb3-ac9d-47422af0ecc7
+status: experimental
+description: |
+  AOF-008. One access key touching Bedrock in three or more regions inside
+  an hour. The operator prompt in the source incident told the agent to
+  sweep every Bedrock region when the home region failed.
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.impact
+  - attack.t1496.004
+correlation:
+  type: value_count
+  rules:
+    - 00bc5223-1bf0-4dbf-afdf-ca62ef025338
+  group-by:
+    - userIdentity.accessKeyId
+  timespan: 1h
+  condition:
+    field: awsRegion
+    gte: 3
+falsepositives:
+  - Multi-region inference routing (cross-region inference profiles) - allowlist those roles
+level: high

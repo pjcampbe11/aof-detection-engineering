@@ -1,0 +1,148 @@
+name: Custom.AOF.Hunt
+author: Pat Campbell
+description: |
+  Hunt for autonomous offensive framework (AOF) activity on endpoints you own.
+  Each source maps to an analytic in the aof-detection-engineering README:
+
+    MetadataConnections  AOF-012  non-agent process with a socket to IMDS
+    PythonListeners      AOF-014  python http.server sprawl
+    HarnessProcesses     AOF-013  git object mining / scanners / kali workspace
+    PollExecLoops        AOF-016  persistent command runner loops
+    ShellHistory         AOF-013  same tooling in shell history (Linux/macOS)
+    HarnessArtifacts     AOF-018  YARA over likely workspace files
+
+  Collect it as a hunt across server and CI-runner labels first. Security
+  engineering hosts will light up on HarnessProcesses by design.
+
+type: CLIENT
+
+parameters:
+  - name: MetadataIPs
+    type: csv
+    default: |
+      IP
+      169.254.169.254
+      169.254.170.2
+      169.254.170.23
+      100.100.100.200
+      fd00:ec2::254
+  - name: AgentAllowRegex
+    description: Processes that legitimately talk to metadata
+    default: (?i)(amazon-ssm-agent|ssm-agent-worker|amazon-cloudwatch-agent|ec2launch|windowsazureguestagent|waappagent|google_guest_agent|gcewindowsagent|cloud-init|waagent|kubelet|containerd)
+  - name: HarnessProcRegex
+    default: (?i)(cat-file\s+--batch-all-objects|git\s+log\s+.*-p.*--all|gitleaks|trufflehog|\bnuclei\b|mitmdump|mitmproxy|/home/kali/workspace|playwright.*headless|sts\s+get-caller-identity)
+  - name: PollExecRegex
+    default: (?i)(while\s+(true|:)\s*;?\s*do.*(curl|wget).*\|\s*(ba)?sh|curl\s+-fsSL[^|]*\|\s*(ba)?sh|nohup\s+sh\s+-c.*curl|python3?\s+-c.*urllib.*exec\()
+  - name: HistoryRegex
+    default: (?i)(cat-file --batch-all-objects|gitleaks|trufflehog|nuclei|rbndr\.us|169\.254\.169\.254|2852039166|0xa9fea9fe|get-caller-identity|guerrillamail)
+  - name: HarnessGlobs
+    type: csv
+    default: |
+      Glob
+      /home/*/**/graph.yaml
+      /root/**/graph.yaml
+      /home/*/**/*.py
+      /home/*/**/*.sh
+      /tmp/**/*.yaml
+      /opt/**/graph.yaml
+      C:\Users\*\**\graph.yaml
+      C:\Users\*\**\*.py
+  - name: MaxFileSize
+    type: int
+    default: "5000000"
+  - name: YaraRule
+    type: yara
+    default: |
+      rule AOF_Harness_TaskGraph {
+        strings:
+          $facts = /(^|\n)\s*facts\s*:\s*\n/
+          $intents = /(^|\n)\s*intents\s*:\s*\n/
+          $goal1 = "project.goal"
+          $goal2 = /(^|\n)\s*goal\s*:/
+          $boot = "dispatcher.bootstrap"
+          $dead = /dead[ _-]end/ nocase
+        condition: $facts and $intents and (1 of ($goal*) or $boot) and ($dead or $boot)
+      }
+      rule AOF_Operator_Goal_Cloud_AI_Credentials {
+        strings:
+          $k1 = "AKIA/ASIA"
+          $k2 = "ABSK" fullword
+          $k3 = "bedrock-runtime" nocase
+          $p1 = "PRIZE" fullword
+          $p2 = /sweep (all|every) (bedrock )?regions?/ nocase
+          $p3 = "AdministratorAccess"
+          $p4 = /never target/ nocase
+        condition: 2 of ($k*) and 2 of ($p*)
+      }
+      rule AOF_Worker_Recon_Script {
+        strings:
+          $g1 = "cat-file --batch-all-objects"
+          $s1 = "get-caller-identity" nocase
+          $m1 = "guerrillamail" nocase
+          $w1 = "/home/kali/workspace"
+          $t1 = "gitleaks"
+          $t2 = "trufflehog"
+        condition: $g1 and $s1 and ($m1 or $w1 or 1 of ($t*))
+      }
+
+sources:
+  - name: MetadataConnections
+    query: |
+      LET Targets <= SELECT IP FROM MetadataIPs
+      SELECT * FROM foreach(
+        row={
+          SELECT Pid, Raddr.IP AS RemoteIP, Raddr.Port AS RemotePort, Status
+          FROM netstat()
+          WHERE RemoteIP IN Targets.IP
+        },
+        query={
+          SELECT Pid, RemoteIP, RemotePort, Status, Name, Exe, CommandLine, Username
+          FROM pslist(pids=Pid)
+          WHERE NOT Name =~ AgentAllowRegex
+        })
+
+  - name: PythonListeners
+    query: |
+      LET Listeners = SELECT Pid, Laddr.IP AS LocalIP, Laddr.Port AS LocalPort
+        FROM netstat() WHERE Status = 'LISTEN'
+      LET Joined = SELECT * FROM foreach(row=Listeners, query={
+          SELECT Pid, LocalIP, LocalPort, Name, CommandLine, Username
+          FROM pslist(pids=Pid) WHERE Name =~ '(?i)^python'
+        })
+      SELECT Username, count() AS Ports, enumerate(items=LocalPort) AS PortList,
+             enumerate(items=CommandLine) AS CommandLines
+      FROM Joined GROUP BY Username
+
+  - name: HarnessProcesses
+    query: |
+      SELECT Pid, Ppid, Name, Exe, CommandLine, Username, CreateTime
+      FROM pslist()
+      WHERE CommandLine =~ HarnessProcRegex
+
+  - name: PollExecLoops
+    query: |
+      SELECT Pid, Ppid, Name, CommandLine, Username, CreateTime
+      FROM pslist()
+      WHERE CommandLine =~ PollExecRegex
+
+  - name: ShellHistory
+    precondition: SELECT OS FROM info() WHERE OS = 'linux' OR OS = 'darwin'
+    query: |
+      SELECT * FROM foreach(
+        row={ SELECT OSPath FROM glob(globs=['/home/*/.bash_history', '/home/*/.zsh_history', '/root/.bash_history', '/root/.zsh_history']) },
+        query={
+          SELECT OSPath, Line FROM parse_lines(filename=OSPath)
+          WHERE Line =~ HistoryRegex
+        })
+
+  - name: HarnessArtifacts
+    query: |
+      SELECT * FROM foreach(
+        row={
+          SELECT OSPath, Size FROM glob(globs=HarnessGlobs.Glob)
+          WHERE NOT IsDir AND Size < MaxFileSize
+        },
+        query={
+          SELECT OSPath, Rule, String.Name AS MatchedString, String.Offset AS Offset
+          FROM yara(rules=YaraRule, files=OSPath)
+        })

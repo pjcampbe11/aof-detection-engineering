@@ -1,0 +1,1 @@
+https://bucket.s3.amazonaws.com/file?X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261102%2Fus-east-1%2Fs3%2Faws4_request

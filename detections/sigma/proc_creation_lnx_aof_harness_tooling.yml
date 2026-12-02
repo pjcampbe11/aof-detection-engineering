@@ -1,0 +1,43 @@
+title: AOF - Harness Recon Tooling on Linux Host
+id: 50cbd78c-4b77-4450-bf94-7a6b7edfb440
+status: experimental
+description: |
+  AOF-013. Git object mining, secret scanners and the Kali workspace path
+  used by agent harness workers. Normal for a security team's own boxes;
+  suspicious on CI runners, app servers and build agents.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.collection
+  - attack.t1213.003
+  - attack.credential-access
+  - attack.t1552.001
+logsource:
+  category: process_creation
+  product: linux
+detection:
+  selection_git_objects:
+    CommandLine|contains|all:
+      - 'cat-file'
+      - '--batch-all-objects'
+  selection_git_log:
+    CommandLine|contains|all:
+      - 'git'
+      - 'log'
+      - '-p'
+      - '--all'
+  selection_scanners:
+    Image|endswith:
+      - '/gitleaks'
+      - '/trufflehog'
+      - '/nuclei'
+      - '/mitmdump'
+      - '/mitmproxy'
+  selection_workspace:
+    CommandLine|contains: '/home/kali/workspace'
+  condition: 1 of selection_*
+falsepositives:
+  - Security engineering hosts and approved secret-scanning pipelines
+level: medium

@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aof-hunter"
+version = "0.1.0"
+description = "Stdlib-only hunting toolkit for autonomous offensive framework (AOF) activity"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "MIT" }
+authors = [{ name = "Pat Campbell" }]
+
+[project.optional-dependencies]
+dev = ["yara-python>=4.3", "pysigma>=0.11", "pysigma-backend-splunk", "pyyaml"]
+
+[project.scripts]
+aof-hunter = "aof_hunter.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["tools"]
+include = ["aof_hunter*"]

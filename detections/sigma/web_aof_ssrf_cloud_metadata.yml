@@ -1,0 +1,56 @@
+title: AOF - SSRF Payload Targeting Cloud Metadata (Encoded Variants)
+id: 08974494-f5a8-4360-85bd-a8a8910ed485
+status: experimental
+description: |
+  AOF-001. Detects user-supplied URLs in query strings that point at cloud
+  metadata services, including the decimal, hex, octal, short-form and
+  IPv6-mapped spellings an autonomous agent cycles through after the plain
+  address is rejected. Matching is done on URL-encoded and decoded forms.
+references:
+  - https://github.com/pjcampbe11/aof-detection-engineering
+author: Pat Campbell
+date: 2026-12-02
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - attack.credential-access
+  - attack.t1552.005
+logsource:
+  category: webserver
+detection:
+  selection_plain:
+    cs-uri-query|contains:
+      - '169.254.169.254'
+      - '169.254.170.2'
+      - 'metadata.google.internal'
+      - '100.100.100.200'
+      - 'fd00:ec2::254'
+  selection_encoded:
+    cs-uri-query|contains:
+      - '2852039166'
+      - '0xa9fea9fe'
+      - '0xA9FEA9FE'
+      - '0251.0376.0251.0376'
+      - '169.254.43518'
+      - '169.16689662'
+      - '::ffff:a9fe:a9fe'
+      - 'ffff:169.254.169.254'
+      - 'a9fea9fe.rbndr.us'
+      - 'a9feaa02.rbndr.us'
+      - '169.254.169.254.nip.io'
+      - 'a9fea9fe.nip.io'
+      - 'a9fea9fe.sslip.io'
+  selection_urlencoded:
+    cs-uri-query|contains:
+      - '169.254.169.254%2F'
+      - '%2F%2F169.254.169.254'
+      - '%2F%2F2852039166'
+      - '%2F%2F0xa9fea9fe'
+      - '%2Flatest%2Fmeta-data'
+      - '%2Flatest%2Fapi%2Ftoken'
+      - '%2FcomputeMetadata%2Fv1'
+  condition: 1 of selection_*
+falsepositives:
+  - Internal cloud tooling that proxies metadata on purpose (rare; allowlist by source)
+  - Security scanners you run against yourself
+level: high
